@@ -10,7 +10,7 @@ use crate::{
     },
     hash::{digest, wyhash::WyHasher, PoppyHash, PoppyHasher},
     read_flags,
-    utils::{read_le_f64, read_le_u64},
+    utils::{ensure_bytes_left, invalid_data, read_le_f64, read_le_u64},
     Flags, OptLevel, Params,
 };
 use core::mem::size_of;
@@ -199,10 +199,17 @@ impl BloomFilter {
         }
 
         let n_hash_buck = read_le_u64(r)?;
+        // bounds lookup work only: any value up to the bucket bit size is safe, even if
+        // inconsistent with fpp, so we don't tie the format to the construction formula
+        if n_hash_buck > BIT_SET_MOD {
+            return Err(invalid_data("number of hash functions exceeds bucket bit size").into());
+        }
+
         let count = read_le_u64(r)?;
 
         let cache_bit_size = read_le_u64(r)?;
         let cache_byte_size = byte_cap_from_bit_cap(cache_bit_size as usize) as u64;
+        ensure_bytes_left(r, cache_byte_size)?;
         let index_cache = {
             if partial {
                 r.seek_relative(cache_byte_size as i64)?;
@@ -215,11 +222,18 @@ impl BloomFilter {
         };
 
         // we read the number of buckets
-        let n_buckets = read_le_u64(r)? as usize;
+        let n_buckets = read_le_u64(r)?;
+        // an empty filter has no bucket, any other needs at least one to index into
+        if capacity > 0 && n_buckets == 0 {
+            return Err(invalid_data("non empty filter without bucket").into());
+        }
+        let buckets_byte_size = n_buckets.saturating_mul(size_of::<Bucket>() as u64);
+        ensure_bytes_left(r, buckets_byte_size)?;
+        let n_buckets = n_buckets as usize;
 
         let buckets = {
             if partial {
-                r.seek_relative((n_buckets * core::mem::size_of::<Bucket>()) as i64)?;
+                r.seek_relative(buckets_byte_size as i64)?;
                 vec![]
             } else {
                 let mut buckets = vec![Bucket::new(); n_buckets];
@@ -1051,6 +1065,63 @@ mod test {
         assert_eq!(new.count, 2);
         assert_eq!(new.data, data);
         assert_eq!(new.size_in_bytes(), b.size_in_bytes());
+    }
+
+    fn crafted_header(capacity: u64, n_hash_buck: u64, cache_bit_size: u64, n_buckets: u64) -> Vec<u8> {
+        let mut bytes = Flags::new(2).to_bytes().to_vec();
+        bytes.extend(capacity.to_le_bytes());
+        bytes.extend(0.01f64.to_le_bytes());
+        bytes.extend(n_hash_buck.to_le_bytes());
+        // count
+        bytes.extend(0u64.to_le_bytes());
+        bytes.extend(cache_bit_size.to_le_bytes());
+        bytes.extend(n_buckets.to_le_bytes());
+        bytes
+    }
+
+    fn is_invalid_data(result: Result<BloomFilter, Error>) -> bool {
+        matches!(result, Err(Error::IoError(e)) if e.kind() == io::ErrorKind::InvalidData)
+    }
+
+    #[test]
+    fn test_reject_n_buckets_larger_than_file() {
+        let bytes = crafted_header(1, 7, 0, 1 << 40);
+        assert!(is_invalid_data(BloomFilter::from_reader(io::Cursor::new(bytes))));
+    }
+
+    #[test]
+    fn test_reject_n_buckets_overflow_in_partial() {
+        let bytes = crafted_header(1, 7, 0, 1 << 62);
+        assert!(is_invalid_data(BloomFilter::_from_reader(io::Cursor::new(bytes), true)));
+    }
+
+    #[test]
+    fn test_reject_cache_bit_size_larger_than_file() {
+        let bytes = crafted_header(1, 7, 1 << 61, 0);
+        assert!(is_invalid_data(BloomFilter::from_reader(io::Cursor::new(bytes))));
+    }
+
+    #[test]
+    fn test_reject_zero_buckets_with_capacity() {
+        let bytes = crafted_header(1, 7, 0, 0);
+        assert!(is_invalid_data(BloomFilter::from_reader(io::Cursor::new(bytes))));
+    }
+
+    #[test]
+    fn test_reject_too_many_hash_functions() {
+        let mut bytes = crafted_header(1, 1 << 62, 0, 1);
+        bytes.extend(vec![0xff; BUCKET_SIZE]);
+        assert!(is_invalid_data(BloomFilter::from_reader(io::Cursor::new(bytes))));
+    }
+
+    #[test]
+    fn test_serialization_zero_capacity() {
+        let b = bloom!(0, 0.001);
+        let mut cursor = io::Cursor::new(vec![]);
+        b.write(&mut cursor).unwrap();
+        cursor.set_position(0);
+        let new = BloomFilter::from_reader(cursor).unwrap();
+        assert!(!new.contains_bytes("toto"));
     }
 
     #[test]
