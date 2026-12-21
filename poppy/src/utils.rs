@@ -2,9 +2,26 @@ use statrs::statistics::Statistics;
 use std::{
     fmt::Display,
     hash::Hash,
-    io::{self, Read},
+    io::{self, Read, Seek, SeekFrom},
     time::Duration,
 };
+
+pub(crate) fn invalid_data(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+/// Sizes come from untrusted file headers, so they must be checked against
+/// the actual file length before allocating, otherwise a tiny file can abort the process.
+pub(crate) fn ensure_bytes_left<R: Seek>(r: &mut R, size: u64) -> Result<(), io::Error> {
+    let position = r.stream_position()?;
+    let end = r.seek(SeekFrom::End(0))?;
+    r.seek(SeekFrom::Start(position))?;
+
+    if size > end.saturating_sub(position) {
+        return Err(invalid_data("size declared in header exceeds file size"));
+    }
+    Ok(())
+}
 
 pub(crate) fn read_le_u64<R: Read>(r: &mut R) -> Result<u64, io::Error> {
     let mut bytes = [0u8; 8];

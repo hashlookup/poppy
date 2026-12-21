@@ -6,7 +6,7 @@ use std::{
 use crate::{
     hash::fnv::Fnv1Hasher,
     read_flags,
-    utils::{read_le_f64, read_le_u64},
+    utils::{ensure_bytes_left, invalid_data, read_le_f64, read_le_u64},
     Flags, Params,
 };
 
@@ -174,11 +174,18 @@ impl BloomFilter {
         let bit_size = read_le_u64(r)?;
         let count = read_le_u64(r)?;
 
+        // also rejects bit_size = 0 with n_hash > 0, which would divide by zero on lookup
+        if n_hash > bit_size {
+            return Err(invalid_data("number of hash functions exceeds bit size").into());
+        }
+
         // initializing bitset
         let u64_size = f64::ceil((bit_size as f64) / 64.0) as u64;
+        let bitset_byte_size = u64_size.saturating_mul(core::mem::size_of::<u64>() as u64);
+        ensure_bytes_left(r, bitset_byte_size)?;
         let bitset = {
             if partial {
-                r.seek_relative((u64_size * core::mem::size_of::<u64>() as u64) as i64)?;
+                r.seek_relative(bitset_byte_size as i64)?;
                 vec![]
             } else {
                 let mut bitset = vec![0; u64_size as usize];

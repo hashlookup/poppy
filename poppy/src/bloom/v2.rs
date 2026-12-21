@@ -10,7 +10,7 @@ use crate::{
     },
     hash::{digest, wyhash::WyHasher, PoppyHash, PoppyHasher},
     read_flags,
-    utils::{read_le_f64, read_le_u64},
+    utils::{ensure_bytes_left, invalid_data, read_le_f64, read_le_u64},
     Flags, OptLevel, Params,
 };
 use core::mem::size_of;
@@ -199,10 +199,17 @@ impl BloomFilter {
         }
 
         let n_hash_buck = read_le_u64(r)?;
+        // bounds lookup work only: any value up to the bucket bit size is safe, even if
+        // inconsistent with fpp, so we don't tie the format to the construction formula
+        if n_hash_buck > BIT_SET_MOD {
+            return Err(invalid_data("number of hash functions exceeds bucket bit size").into());
+        }
+
         let count = read_le_u64(r)?;
 
         let cache_bit_size = read_le_u64(r)?;
         let cache_byte_size = byte_cap_from_bit_cap(cache_bit_size as usize) as u64;
+        ensure_bytes_left(r, cache_byte_size)?;
         let index_cache = {
             if partial {
                 r.seek_relative(cache_byte_size as i64)?;
@@ -215,11 +222,18 @@ impl BloomFilter {
         };
 
         // we read the number of buckets
-        let n_buckets = read_le_u64(r)? as usize;
+        let n_buckets = read_le_u64(r)?;
+        // an empty filter has no bucket, any other needs at least one to index into
+        if capacity > 0 && n_buckets == 0 {
+            return Err(invalid_data("non empty filter without bucket").into());
+        }
+        let buckets_byte_size = n_buckets.saturating_mul(size_of::<Bucket>() as u64);
+        ensure_bytes_left(r, buckets_byte_size)?;
+        let n_buckets = n_buckets as usize;
 
         let buckets = {
             if partial {
-                r.seek_relative((n_buckets * core::mem::size_of::<Bucket>()) as i64)?;
+                r.seek_relative(buckets_byte_size as i64)?;
                 vec![]
             } else {
                 let mut buckets = vec![Bucket::new(); n_buckets];
