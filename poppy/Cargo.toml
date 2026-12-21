@@ -1,6 +1,6 @@
 [package]
 name = "poppy-filters"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 rust-version = "1.74.1"
 description = "Crate providing serializable Bloom filters implementations"
