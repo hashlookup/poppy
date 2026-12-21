@@ -2,21 +2,20 @@
 name = "poppy-py"
 version = "0.2.1"
 edition = "2021"
+rust-version = "1.85"
 description = "Python bindings for poppy"
-authors = ["quentin.jerome@circl.lu"]
-rust-version = "1.74.1"
+readme = "README.md"
 repository.workspace = true
 license.workspace = true
-readme = "README.md"
-# there is no need to publish this crate as 
+# there is no need to publish this crate as
 # it aims at being used with python
 publish = false
 
 [lib]
-name = "poppy"
 crate-type = ["cdylib"]
 doc = false
+name = "poppy"
 
 [dependencies]
-poppy = { path = "../poppy", package = "poppy-filters" }
-pyo3 = "0.25.1"
+poppy = { package = "poppy-filters", path = "../poppy" }
+pyo3 = "0.30.1"
