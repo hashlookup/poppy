@@ -550,6 +550,16 @@ mod test {
     }
 
     #[test]
+    fn test_serialization_fpp_one() {
+        // fpp = 1.0 yields bit_size = 0 and n_hash = 0 with a non zero capacity
+        let b = bloom!(1000, 1.0);
+        let mut cursor = io::Cursor::new(vec![]);
+        b.write(&mut cursor).unwrap();
+        cursor.set_position(0);
+        assert!(BloomFilter::from_reader(cursor).is_ok());
+    }
+
+    #[test]
     fn test_partial_deserialization() {
         let mut b = bloom!(1000, 0.0001, ["deserialization", "test"]);
         let data = (0..255).collect::<Vec<u8>>();
