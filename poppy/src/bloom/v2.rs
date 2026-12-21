@@ -1053,6 +1053,63 @@ mod test {
         assert_eq!(new.size_in_bytes(), b.size_in_bytes());
     }
 
+    fn crafted_header(capacity: u64, n_hash_buck: u64, cache_bit_size: u64, n_buckets: u64) -> Vec<u8> {
+        let mut bytes = Flags::new(2).to_bytes().to_vec();
+        bytes.extend(capacity.to_le_bytes());
+        bytes.extend(0.01f64.to_le_bytes());
+        bytes.extend(n_hash_buck.to_le_bytes());
+        // count
+        bytes.extend(0u64.to_le_bytes());
+        bytes.extend(cache_bit_size.to_le_bytes());
+        bytes.extend(n_buckets.to_le_bytes());
+        bytes
+    }
+
+    fn is_invalid_data(result: Result<BloomFilter, Error>) -> bool {
+        matches!(result, Err(Error::IoError(e)) if e.kind() == io::ErrorKind::InvalidData)
+    }
+
+    #[test]
+    fn test_reject_n_buckets_larger_than_file() {
+        let bytes = crafted_header(1, 7, 0, 1 << 40);
+        assert!(is_invalid_data(BloomFilter::from_reader(io::Cursor::new(bytes))));
+    }
+
+    #[test]
+    fn test_reject_n_buckets_overflow_in_partial() {
+        let bytes = crafted_header(1, 7, 0, 1 << 62);
+        assert!(is_invalid_data(BloomFilter::_from_reader(io::Cursor::new(bytes), true)));
+    }
+
+    #[test]
+    fn test_reject_cache_bit_size_larger_than_file() {
+        let bytes = crafted_header(1, 7, 1 << 61, 0);
+        assert!(is_invalid_data(BloomFilter::from_reader(io::Cursor::new(bytes))));
+    }
+
+    #[test]
+    fn test_reject_zero_buckets_with_capacity() {
+        let bytes = crafted_header(1, 7, 0, 0);
+        assert!(is_invalid_data(BloomFilter::from_reader(io::Cursor::new(bytes))));
+    }
+
+    #[test]
+    fn test_reject_too_many_hash_functions() {
+        let mut bytes = crafted_header(1, 1 << 62, 0, 1);
+        bytes.extend(vec![0xff; BUCKET_SIZE]);
+        assert!(is_invalid_data(BloomFilter::from_reader(io::Cursor::new(bytes))));
+    }
+
+    #[test]
+    fn test_serialization_zero_capacity() {
+        let b = bloom!(0, 0.001);
+        let mut cursor = io::Cursor::new(vec![]);
+        b.write(&mut cursor).unwrap();
+        cursor.set_position(0);
+        let new = BloomFilter::from_reader(cursor).unwrap();
+        assert!(!new.contains_bytes("toto"));
+    }
+
     #[test]
     fn test_contains_on_empty() {
         let b = bloom!(0, 0.001);

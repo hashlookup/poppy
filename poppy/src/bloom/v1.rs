@@ -504,6 +504,51 @@ mod test {
         assert_eq!(b.data, data);
     }
 
+    fn crafted_header(n_hash: u64, bit_size: u64) -> Vec<u8> {
+        let mut bytes = Flags::new(1).to_bytes().to_vec();
+        // capacity
+        bytes.extend(1u64.to_le_bytes());
+        bytes.extend(0.01f64.to_le_bytes());
+        bytes.extend(n_hash.to_le_bytes());
+        bytes.extend(bit_size.to_le_bytes());
+        // count
+        bytes.extend(0u64.to_le_bytes());
+        bytes
+    }
+
+    fn is_invalid_data(result: Result<BloomFilter, Error>) -> bool {
+        matches!(result, Err(Error::IoError(e)) if e.kind() == io::ErrorKind::InvalidData)
+    }
+
+    #[test]
+    fn test_reject_bit_size_larger_than_file() {
+        let bytes = crafted_header(7, 1 << 63);
+        assert!(is_invalid_data(BloomFilter::from_reader(io::Cursor::new(bytes))));
+    }
+
+    #[test]
+    fn test_reject_zero_bit_size() {
+        let bytes = crafted_header(7, 0);
+        assert!(is_invalid_data(BloomFilter::from_reader(io::Cursor::new(bytes))));
+    }
+
+    #[test]
+    fn test_reject_too_many_hash_functions() {
+        let mut bytes = crafted_header(1 << 62, 64);
+        bytes.extend(u64::MAX.to_le_bytes());
+        assert!(is_invalid_data(BloomFilter::from_reader(io::Cursor::new(bytes))));
+    }
+
+    #[test]
+    fn test_serialization_zero_capacity() {
+        let b = bloom!(0, 0.001);
+        let mut cursor = io::Cursor::new(vec![]);
+        b.write(&mut cursor).unwrap();
+        cursor.set_position(0);
+        let new = BloomFilter::from_reader(cursor).unwrap();
+        assert!(!new.contains_bytes("toto"));
+    }
+
     #[test]
     fn test_partial_deserialization() {
         let mut b = bloom!(1000, 0.0001, ["deserialization", "test"]);
